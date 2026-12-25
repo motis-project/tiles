@@ -6,7 +6,6 @@
 #include <filesystem>
 #include <iostream>
 #include <mutex>
-#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -26,14 +25,12 @@
 #include "osmium/osm/node_ref.hpp"
 #include "osmium/osm/way.hpp"
 
-#include "utl/parallel_for.h"
-
 #include "osm/decoder.h"
 #include "osm/hnidx/hybrid_node_index.h"
-#include "osm/inflate.h"
 #include "osm/mp_manager.h"
 #include "osm/osmium_builder.h"
 #include "osm/parse.h"
+#include "osm/parse_blocks.h"
 #include "osm/raw_reader.h"
 #include "osm/types.h"
 #include "osm/way_handler.h"
@@ -69,7 +66,7 @@ struct fiber_state {
 void load_osm(tile_db_handle& db_handle, shard_pool& pool,
               std::string const& osm_fname, std::string const& osm_profile,
               std::string const& tmp_dname, size_t flush_threshold) {
-  auto r = osm::raw_reader{osm_fname};
+  auto pbf = osm::pbf_file{osm_fname};
 
   progress_tracker reader_progress;
 
@@ -83,17 +80,12 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
   auto metadata = shared_metadata_builder{flush_threshold};
 
   // -------- Pass 1 --------
-  auto blocks = std::vector<osm::buf>{};
-  while (auto b = r.read()) {
-    blocks.emplace_back(*b);
-  }
 
-  struct pass1_local {
-    osm::inflate decompressor_;
-    std::string out_;
-    std::vector<std::string_view> strings_;
-    std::optional<feature_handler> fh_;
+  struct pass1_ctx {
+    feature_handler& fh_;
     osmium::memory::Buffer buf_{4096U, osmium::memory::Buffer::auto_grow::yes};
+    osm::hybrid_block_encoder enc_{};
+    osm::hybrid_block nodes_{};
   };
 
   auto n_ways = std::atomic_uint64_t{0U};
@@ -102,37 +94,34 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
 
   reader_progress->status("Load OSM / Pass 1")
       .out_bounds(20.F, 45.F)
-      .in_high(blocks.size());
+      .in_high(pbf.blocks_.size());
 
-  utl::parallel_ordered_collect_threadlocal<pass1_local>(
-      blocks.size(),
-      [&](pass1_local& local, std::size_t const i) -> osm::hybrid_block {
-        if (!local.fh_) {
-          local.fh_.emplace(osm_profile, pool.acquire(), layer_names, metadata);
+  osm::parallel_reader{pbf}
+      .per_thread([&] {
+        return feature_handler{osm_profile, pool.acquire(), layer_names,
+                               metadata};
+      })
+      .on_node([](pass1_ctx& ctx, std::int64_t const id, geo::latlng const& pos,
+                  osm::tag_range auto&& tags) {
+        ctx.enc_.node(osm::node{id, geo::fixed_latlng::from_latlng(pos)});
+        if (std::ranges::begin(tags) != std::ranges::end(tags)) {
+          ctx.fh_.node(osm::build_node(ctx.buf_, id, pos, tags));
         }
-        auto const& b = blocks[i];
-        local.out_.resize(b.raw_size_);
-        local.decompressor_.decompress(b.compressed_, local.out_);
-        auto enc = osm::hybrid_block_encoder{};
-        osm::decode_primitive<
-            /*ReadNodes=*/true, /*ReadWays=*/true, /*ReadRelations=*/true>(
-            local.out_, local.strings_,
-            [&](std::int64_t const id, geo::latlng const& pos, auto&& tags) {
-              enc.node(osm::node{id, geo::fixed_latlng::from_latlng(pos)});
-              if (std::ranges::begin(tags) != std::ranges::end(tags)) {
-                local.fh_->node(osm::build_node(local.buf_, id, pos, tags));
-              }
-            },
-            [&](std::int64_t, auto&&, auto&&) { ++n_ways; },
-            [&](std::int64_t const id, auto&& members, auto&& tags) {
-              mp_manager.save_ways_of_relation(id, members, tags);
-            });
-        return std::move(enc).finish();
-      },
-      [&](std::size_t /*idx*/, osm::hybrid_block&& block) {
-        node_idx_merger.merge(std::move(block));
-      },
-      reader_progress->update_fn());
+      })
+      .on_way([&](pass1_ctx&, std::int64_t, osm::ref_range auto&&,
+                  osm::tag_range auto&&) { ++n_ways; })
+      .on_rel([&](pass1_ctx&, std::int64_t const id,
+                  osm::member_range auto&& members,
+                  osm::tag_range auto&& tags) {
+        mp_manager.save_ways_of_relation(id, members, tags);
+      })
+      .on_flush(
+          [](pass1_ctx& ctx) { ctx.nodes_ = std::move(ctx.enc_).finish(); })
+      .collect([&](pass1_ctx&& ctx) {
+        node_idx_merger.merge(std::move(ctx.nodes_));
+      })
+      .progress(reader_progress->update_fn())
+      .run();
 
   // The coastline and pass-1 shards get no more inserts.
   for (auto& s : pool.shards()) {
@@ -141,7 +130,7 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
 
   node_idx_merger.finish();
   mp_manager.index_relation_members();
-  r.reset();
+  pbf.reader_.reset();
 
   auto const t_pass2_start = std::chrono::steady_clock::now();
   std::clog << "\npass1 timing = "
@@ -154,7 +143,7 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
   reader_progress->update(0);
   reader_progress->status("Load OSM / Pass 2")
       .out_bounds(45.F, 70.F)
-      .in_high(r.rest_.size());
+      .in_high(pbf.reader_.rest_.size());
   auto ways_processed = std::atomic_uint64_t{0U};
   auto ways_done = false;
   auto rel_mtx = bf::mutex{};
@@ -178,7 +167,7 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
       }
 
       auto const a = mp_manager.save_ways(std::move(w), tags);
-      if (has_tags && a && a->valid) {
+      if (has_tags && a && a->valid_) {
         fs.fh_.area(osm::build_area(fs.buf_, *a, tags));
       }
     }
@@ -195,28 +184,30 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
   };
 
   osm::parse_osm(
-      r,
+      pbf.reader_,
       [&] {
         return fiber_state{feature_handler{osm_profile, pool.acquire(),
                                            layer_names, metadata}};
       },
       osm::skip{},
-      osm::way_handler{[&](fiber_state& fs, osm::way&& w, auto&& tags) {
-        // Store for batched coordinate lookup.
-        fs.way_buf_.emplace_back(std::move(w));
-        auto& t = fs.tag_buf_.emplace_back();
-        for (auto const& [k, v] : tags) {
-          t.emplace_back(k, v);
-        }
-      }},
-      [&](fiber_state& fs, std::int64_t const id, auto&& members, auto&& tags) {
+      osm::way_handler{
+          [&](fiber_state& fs, osm::way&& w, osm::tag_range auto&& tags) {
+            // Store for batched coordinate lookup.
+            fs.way_buf_.emplace_back(std::move(w));
+            auto& t = fs.tag_buf_.emplace_back();
+            for (auto const& [k, v] : tags) {
+              t.emplace_back(k, v);
+            }
+          }},
+      [&](fiber_state& fs, std::int64_t const id,
+          osm::member_range auto&& members, osm::tag_range auto&& tags) {
         batch_process_block_ways(fs);  // Ways need coordinates for areas.
         {
           auto lock = std::unique_lock{rel_mtx};
           rel_cv.wait(lock, [&] { return ways_done; });
         }
         auto const a = mp_manager.assemble_area(id, members, tags);
-        if (a.valid) {
+        if (a.valid_) {
           fs.fh_.area(osm::build_area(fs.buf_, a, tags));
         }
       },
