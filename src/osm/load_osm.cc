@@ -17,18 +17,9 @@
 
 #include "cista/mmap.h"
 
-#include "osmium/builder/osm_object_builder.hpp"
-#include "osmium/memory/buffer.hpp"
-#include "osmium/osm/area.hpp"
-#include "osmium/osm/location.hpp"
-#include "osmium/osm/node.hpp"
-#include "osmium/osm/node_ref.hpp"
-#include "osmium/osm/way.hpp"
-
 #include "osm/decoder.h"
 #include "osm/hnidx/hybrid_node_index.h"
 #include "osm/mp_manager.h"
-#include "osm/osmium_builder.h"
 #include "osm/parse.h"
 #include "osm/parse_blocks.h"
 #include "osm/raw_reader.h"
@@ -53,12 +44,12 @@ struct fiber_state {
   explicit fiber_state(feature_handler fh) : fh_{std::move(fh)} {}
 
   feature_handler fh_;
-  osmium::memory::Buffer buf_{4096U, osmium::memory::Buffer::auto_grow::yes};
   std::vector<osm::way> way_buf_;
   // One entry per buffered way: its tag key/value views (into the block buffer,
   // valid until the per-block flush).
   std::vector<std::vector<std::pair<std::string_view, std::string_view>>>
       tag_buf_;
+  std::vector<std::pair<std::string_view, std::string_view>> rel_tags_;
 };
 
 }  // namespace
@@ -83,9 +74,9 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
 
   struct pass1_ctx {
     feature_handler& fh_;
-    osmium::memory::Buffer buf_{4096U, osmium::memory::Buffer::auto_grow::yes};
     osm::hybrid_block_encoder enc_{};
     osm::hybrid_block nodes_{};
+    std::vector<std::pair<std::string_view, std::string_view>> tags_{};
   };
 
   auto n_ways = std::atomic_uint64_t{0U};
@@ -103,9 +94,14 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
       })
       .on_node([](pass1_ctx& ctx, std::int64_t const id, geo::latlng const& pos,
                   osm::tag_range auto&& tags) {
-        ctx.enc_.node(osm::node{id, geo::fixed_latlng::from_latlng(pos)});
+        auto const fixed_pos = geo::fixed_latlng::from_latlng(pos);
+        ctx.enc_.node(osm::node{id, fixed_pos});
         if (std::ranges::begin(tags) != std::ranges::end(tags)) {
-          ctx.fh_.node(osm::build_node(ctx.buf_, id, pos, tags));
+          ctx.tags_.clear();
+          for (auto const& [k, v] : tags) {
+            ctx.tags_.emplace_back(k, v);
+          }
+          ctx.fh_.node(id, fixed_pos, ctx.tags_);
         }
       })
       .on_way([&](pass1_ctx&, std::int64_t, osm::ref_range auto&&,
@@ -163,12 +159,12 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
       bool const has_tags = !tags.empty();
 
       if (has_tags) {
-        fs.fh_.way(osm::build_way(fs.buf_, w, tags));
+        fs.fh_.way(w, tags);
       }
 
       auto const a = mp_manager.save_ways(std::move(w), tags);
       if (has_tags && a && a->valid_) {
-        fs.fh_.area(osm::build_area(fs.buf_, *a, tags));
+        fs.fh_.area(*a, tags);
       }
     }
 
@@ -208,7 +204,11 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
         }
         auto const a = mp_manager.assemble_area(id, members, tags);
         if (a.valid_) {
-          fs.fh_.area(osm::build_area(fs.buf_, a, tags));
+          fs.rel_tags_.clear();
+          for (auto const& [k, v] : tags) {
+            fs.rel_tags_.emplace_back(k, v);
+          }
+          fs.fh_.area(a, fs.rel_tags_);
         }
       },
       /*on_flush=*/batch_process_block_ways, reader_progress->update_fn());

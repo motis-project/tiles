@@ -2,6 +2,9 @@
 
 #include "sol/sol.hpp"
 
+#include "osm/assembler/assembler_types.h"
+#include "osm/types.h"
+
 #include "tiles/db/feature_shard.h"
 #include "tiles/db/layer_names.h"
 #include "tiles/db/shared_metadata.h"
@@ -71,12 +74,13 @@ feature_handler::feature_handler(
 feature_handler::feature_handler(feature_handler&&) noexcept = default;
 feature_handler::~feature_handler() = default;
 
-template <typename OSMObject>
+template <typename ReadGeometry>
 void handle_feature(feature_shard& shard, layer_names_builder& layer_names,
                     shared_metadata_counts& metadata_counts,
                     sol::protected_function const& process,
-                    OSMObject const& obj) {
-  auto pf = pending_feature{obj, [&obj] { return read_osm_geometry(obj); }};
+                    std::int64_t const id, osm_tags const tags,
+                    ReadGeometry&& read_geometry) {
+  auto pf = pending_feature{id, tags, read_geometry};
 
   sol::protected_function_result result = process(pf);
   if (!result.valid()) {
@@ -93,7 +97,7 @@ void handle_feature(feature_shard& shard, layer_names_builder& layer_names,
               "feature_handler: non-empty target required for all features");
 
   if (!pf.geometry_) {
-    pf.geometry_ = read_osm_geometry(obj);
+    pf.geometry_ = read_geometry();
   }
   if (mpark::holds_alternative<fixed_null>(*pf.geometry_)) {
     return;
@@ -108,17 +112,21 @@ void handle_feature(feature_shard& shard, layer_names_builder& layer_names,
                        std::move(*pf.geometry_)});
 }
 
-void feature_handler::node(osmium::Node const& n) {
+void feature_handler::node(std::int64_t const id, geo::fixed_latlng const pos,
+                           osm_tags const tags) {
   handle_feature(shard_, layer_names_builder_, *metadata_counts_,
-                 runner_->process_node_, n);
+                 runner_->process_node_, id, tags,
+                 [&] { return read_osm_geometry(pos); });
 }
-void feature_handler::way(osmium::Way const& w) {
+void feature_handler::way(osm::way const& w, osm_tags const tags) {
   handle_feature(shard_, layer_names_builder_, *metadata_counts_,
-                 runner_->process_way_, w);
+                 runner_->process_way_, w.id_, tags,
+                 [&] { return read_osm_geometry(w); });
 }
-void feature_handler::area(osmium::Area const& a) {
+void feature_handler::area(osm::polygon_area const& a, osm_tags const tags) {
   handle_feature(shard_, layer_names_builder_, *metadata_counts_,
-                 runner_->process_area_, a);
+                 runner_->process_area_, a.origin_id_, tags,
+                 [&] { return read_osm_geometry(a); });
 }
 
 }  // namespace tiles
