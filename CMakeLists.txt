@@ -43,7 +43,6 @@ target_link_libraries(tiles
   fmt
   geo
   lmdb
-  osmium
   utl
   concurrentqueue
   conf
@@ -62,7 +61,7 @@ add_library(tiles-import-library EXCLUDE_FROM_ALL
 set_property(TARGET tiles-import-library PROPERTY CXX_STANDARD 23)
 target_compile_options(tiles-import-library PRIVATE ${TILES_WARNINGS})
 target_include_directories(tiles-import-library PUBLIC include)
-target_link_libraries(tiles-import-library geo lmdb libluajit expat tiles osm Clipper2)
+target_link_libraries(tiles-import-library geo lmdb libluajit tiles osm Clipper2)
 if(UNIX AND NOT APPLE)
   target_link_libraries(tiles-import-library atomic)
 endif()
@@ -97,7 +96,6 @@ target_link_libraries(tiles-benchmark boost tiles lmdb geo)
 # --- test exe
 file(GLOB_RECURSE tiles-test-files
   test/*_test.cc
-  src/osm/hybrid_node_idx.cc
 )
 add_executable(tiles-test EXCLUDE_FROM_ALL ${tiles-test-files})
 set_property(TARGET tiles-test PROPERTY CXX_STANDARD 23)

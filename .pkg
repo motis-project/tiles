@@ -38,10 +38,6 @@
   url=git@github.com:motis-project/miniz.git
   branch=master
   commit=e857234a23de8e5a2d05d266e518220a495db0ce
-[osmium]
-  url=git@github.com:motis-project/libosmium.git
-  branch=master
-  commit=6e6d6b3081cc8bdf25dda89730e25c36eb995516
 [pbf-sdf-fonts]
   url=git@github.com:motis-project/pbf-sdf-fonts.git
   branch=master
@@ -74,10 +70,6 @@
   url=git@github.com:motis-project/variant.git
   branch=master
   commit=5aa73631dc969087c77433a5cdef246303051f69
-[expat]
-  url=git@github.com:motis-project/expat.git
-  branch=master
-  commit=b8c26c40f1900899b95c795705e0252fc0c1350c
 [mimalloc]
   url=git@github.com:motis-project/mimalloc.git
   branch=master
@@ -85,7 +77,7 @@
 [osm]
   url=git@github.com:motis-project/osm.git
   branch=dev
-  commit=3fa976911f7fdd3c05d277e29dcfe3c0c9c053d8
+  commit=1f36794e16a44ca728719d390b9c51529830bfb9
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
@@ -94,3 +86,7 @@
   url=git@github.com:motis-project/unordered_dense.git
   branch=main
   commit=2c7230ae7f9c30849a5b089fb4a5d11896b45dcf
+[tg]
+  url=git@github.com:triptix-tech/tg.git
+  branch=main
+  commit=bb7f74e8a0f4c1545f37f11e7c198f32f8d0126a
