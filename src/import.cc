@@ -66,8 +66,6 @@ int run_tiles_import(int argc, char const** argv) {
     return 1;
   }
 
-  // standalone tiles-import lacks the progress tracker that motis' importer
-  // sets up; prepare_tiles/coastlines require an active (global) tracker.
   utl::activate_progress_tracker("tiles-import");
 
   if (opt.has_any_task({"features"})) {
