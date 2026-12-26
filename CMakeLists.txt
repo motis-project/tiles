@@ -18,17 +18,7 @@ option(TILES_MIMALLOC "use mimalloc" OFF)
 file(GLOB_RECURSE tiles-server-res "${CMAKE_CURRENT_SOURCE_DIR}/client/*.*")
 create_resource("${CMAKE_CURRENT_SOURCE_DIR}/client/" "${tiles-server-res}" tiles_server_res)
 
-file(GLOB_RECURSE tiles-profiles-res "${CMAKE_CURRENT_SOURCE_DIR}/profile/*.*")
-create_resource("${CMAKE_CURRENT_SOURCE_DIR}/profile/" "${tiles-profiles-res}" tiles_profiles_res)
-
 include(cmake/clang-tidy.cmake)
-
-# Clipper2 (fast polygon / rectangle clipping). Wired explicitly here because
-# the motis pkg tool does not (yet) emit an add_subdirectory() for it.
-if (NOT TARGET Clipper2)
-  add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../Clipper2
-                   ${CMAKE_CURRENT_BINARY_DIR}/Clipper2 EXCLUDE_FROM_ALL)
-endif()
 
 # --- tiles lib
 file(GLOB_RECURSE tiles-files
@@ -50,7 +40,6 @@ target_link_libraries(tiles
   fmt
   geo
   lmdb
-  osmium
   utl
   concurrentqueue
   conf
@@ -69,7 +58,7 @@ add_library(tiles-import-library EXCLUDE_FROM_ALL
 set_property(TARGET tiles-import-library PROPERTY CXX_STANDARD 23)
 target_compile_options(tiles-import-library PRIVATE ${TILES_WARNINGS})
 target_include_directories(tiles-import-library PUBLIC include)
-target_link_libraries(tiles-import-library geo lmdb libluajit expat tiles osm)
+target_link_libraries(tiles-import-library geo lmdb libluajit tiles osm Clipper2)
 if(UNIX AND NOT APPLE)
   target_link_libraries(tiles-import-library atomic)
 endif()
@@ -101,16 +90,9 @@ target_compile_options(tiles-benchmark PRIVATE ${TILES_WARNINGS})
 target_include_directories(tiles-benchmark PUBLIC include)
 target_link_libraries(tiles-benchmark boost tiles lmdb geo)
 
-# --- tier-index experiment exe
-add_executable(tiles-index-experiment EXCLUDE_FROM_ALL src/index_experiment.cc)
-set_property(TARGET tiles-index-experiment PROPERTY CXX_STANDARD 23)
-target_include_directories(tiles-index-experiment PUBLIC include)
-target_link_libraries(tiles-index-experiment boost tiles lmdb geo)
-
 # --- test exe
 file(GLOB_RECURSE tiles-test-files
   test/*_test.cc
-  src/osm/hybrid_node_idx.cc
 )
 add_executable(tiles-test EXCLUDE_FROM_ALL ${tiles-test-files})
 set_property(TARGET tiles-test PROPERTY CXX_STANDARD 23)

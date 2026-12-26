@@ -113,15 +113,15 @@ c2::Path64 box_to_path(fixed_box const& box) {
           {box.min_corner().x(), box.max_corner().y()}};
 }
 
+// RectClip clips every path on its own. Callers only use the result as a path
+// set with the even-odd fill rule, which RectClip preserves. Collinear points
+// are removed so a fully covered box comes back as exactly its four corners.
 c2::Paths64 intersection(c2::Paths64 const& subject, c2::Path64 const& clip) {
-  c2::Clipper64 clpr;
-  clpr.AddSubject(subject);
-  clpr.AddClip(c2::Paths64{clip});
-
-  c2::Paths64 solution;
-  utl::verify(
-      clpr.Execute(c2::ClipType::Intersection, c2::FillRule::EvenOdd, solution),
-      "Execute failed");
+  auto solution = c2::RectClip(c2::GetBounds(clip), subject);
+  for (auto& path : solution) {
+    path = c2::TrimCollinear(path);
+  }
+  std::erase_if(solution, [](auto const& path) { return path.size() < 3U; });
   return solution;
 }
 
@@ -167,7 +167,9 @@ std::optional<std::string> finalize_tile(
 
   c2::PolyTree64 solution;
   clpr.Execute(c2::ClipType::Difference, c2::FillRule::EvenOdd, solution);
-  utl::verify(solution.Count() != 0, "difference empty!");
+  if (solution.Count() == 0) {
+    return std::nullopt;  // covered by several coastline pieces
+  }
 
   auto const solution_paths = c2::PolyTreeToPaths64(solution);
   if (intersection(solution_paths, insert_clip).empty()) {
@@ -281,7 +283,19 @@ void load_coastlines(tile_db_handle& db_handle, feature_shard& inserter,
     constexpr auto const kInitialZoomlevel = 4ULL;
     auto it = geo::tile_iterator(kInitialZoomlevel);
     while (it->z_ == kInitialZoomlevel) {
-      geo_queue.enqueue(geo_task{*it, coastlines});
+      auto bounds = fixed_box{};
+      boost::geometry::assign_inverse(bounds);
+      for (auto const& child : it->direct_children()) {
+        boost::geometry::expand(bounds, tile_spec{child}.insert_bounds_);
+      }
+
+      auto task = geo_task{*it, {}};
+      for (auto const& coastline : coastlines) {
+        if (touches(bounds, coastline->box_)) {
+          task.coastlines_.push_back(coastline);
+        }
+      }
+      geo_queue.enqueue(std::move(task));
       ++it;
     }
   }

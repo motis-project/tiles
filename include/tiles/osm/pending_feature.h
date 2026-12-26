@@ -1,42 +1,57 @@
 #pragma once
 
 #include <charconv>
+#include <cstdint>
+#include <algorithm>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
-
-#include "osmium/osm.hpp"
 
 #include "sol/sol.hpp"
 
 #include "utl/erase_duplicates.h"
 
 #include "tiles/fixed/algo/area.h"
+#include "tiles/osm/feature_handler.h"
 #include "tiles/osm/read_osm_geometry.h"
 #include "tiles/util.h"
 
 namespace tiles {
 
 struct pending_feature {
-  pending_feature(osmium::OSMObject const& obj,
+  pending_feature(std::int64_t const id, osm_tags const tags,
                   std::function<fixed_geometry()> read_geometry)
-      : obj_{obj},
+      : id_{id},
+        tags_{tags},
         is_approved_{false},
         read_geometry_{std::move(read_geometry)} {}
 
-  int64_t get_id() const { return obj_.id(); }
+  int64_t get_id() const { return id_; }
+
+  std::optional<std::string_view> find_tag(std::string_view const key) const {
+    for (auto const& [k, v] : tags_) {
+      if (k == key) {
+        return v;
+      }
+    }
+    return std::nullopt;
+  }
 
   bool has_tag(std::string const& key, std::string const& value) {
-    return value == obj_.get_value_by_key(key.c_str(), "");
+    return value == find_tag(key).value_or("");
   }
 
   std::string get_tag(std::string const& key) {
-    return obj_.get_value_by_key(key.c_str(), "");
+    return std::string{find_tag(key).value_or("")};
   }
 
   bool has_any_tag(std::string const& key, sol::variadic_args va) {
     if (std::distance(va.begin(), va.end()) == 0) {
-      return obj_.get_value_by_key(key.c_str()) != nullptr;
+      return find_tag(key).has_value();
     } else {
-      auto const* const actual_value = obj_.get_value_by_key(key.c_str(), "");
+      auto const actual_value = find_tag(key).value_or("");
       return std::any_of(std::begin(va), std::end(va),
                          [&actual_value](std::string const& value) {
                            return actual_value == value;
@@ -110,31 +125,32 @@ struct pending_feature {
   }
 
   void add_tag_as_bool(std::string tag) {
-    if (auto const* v = obj_.get_value_by_key(tag.c_str()); v != nullptr) {
-      add_bool(std::move(tag), std::strcmp("true", v) != 0);
+    if (auto const v = find_tag(tag); v.has_value()) {
+      add_bool(std::move(tag), *v != "true");
     }
   }
 
   void add_tag_as_string(std::string tag) {
-    if (auto const* v = obj_.get_value_by_key(tag.c_str()); v != nullptr) {
-      add_string(std::move(tag), std::string(v));
+    if (auto const v = find_tag(tag); v.has_value()) {
+      add_string(std::move(tag), std::string(*v));
     }
   }
 
   void add_tag_as_numeric(std::string tag) {
-    if (auto const* v = obj_.get_value_by_key(tag.c_str()); v != nullptr) {
+    if (auto const v = find_tag(tag); v.has_value()) {
       try {
         // from_chars for double is still not supported in 2020 :(
-        add_numeric(std::move(tag), std::stod(std::string(v)));
+        add_numeric(std::move(tag), std::stod(std::string(*v)));
       } catch (...) {
       }
     }
   }
 
   void add_tag_as_integer(std::string tag) {
-    if (auto const* v = obj_.get_value_by_key(tag.c_str()); v != nullptr) {
+    if (auto const v = find_tag(tag); v.has_value()) {
       int64_t parsed{0};
-      if (auto [p, ec] = std::from_chars(v, v + std::strlen(v), parsed);
+      if (auto [p, ec] =
+              std::from_chars(v->data(), v->data() + v->size(), parsed);
           ec == std::errc()) {
         add_numeric(std::move(tag), parsed);
       }
@@ -147,7 +163,8 @@ struct pending_feature {
         [](auto const& a, auto const& b) { return a.key_ == b.key_; });
   }
 
-  osmium::OSMObject const& obj_;
+  std::int64_t id_;
+  osm_tags tags_;
 
   bool is_approved_;
   std::pair<uint32_t, uint32_t> zoom_levels_;
