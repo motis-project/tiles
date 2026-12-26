@@ -1,12 +1,9 @@
 #include "tiles/osm/load_osm.h"
 
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
-#include <atomic>
 #include <filesystem>
 #include <iostream>
-#include <mutex>
 #include <ranges>
 #include <span>
 #include <string>
@@ -62,8 +59,6 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
     std::vector<std::pair<std::string_view, std::string_view>> tags_{};
   };
 
-  auto n_ways = std::atomic_uint64_t{0U};
-
   auto const t_pass1_start = std::chrono::steady_clock::now();
 
   reader_progress->status("Load OSM / Pass 1")
@@ -84,8 +79,6 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
           ctx.fh_.node(id, fixed_pos, ctx.tags_);
         }
       })
-      .on_way([&](pass1_ctx&, std::int64_t, osm::ref_range auto&&,
-                  osm::tag_range auto&&) { ++n_ways; })
       .on_rel([&](pass1_ctx&, std::int64_t const id,
                   osm::member_range auto&& members,
                   osm::tag_range auto&& tags) {
@@ -130,44 +123,6 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
   reader_progress->status("Load OSM / Pass 2")
       .out_bounds(45.F, 70.F)
       .in_high(pbf.blocks_.size());
-  auto ways_processed = std::atomic_uint64_t{0U};
-  auto ways_done = false;
-  auto rel_mtx = std::mutex{};
-  auto rel_cv = std::condition_variable{};
-  auto const total_ways = n_ways.load();
-
-  auto batch_process_block_ways = [&](pass2_ctx& ctx) {
-    if (ctx.way_buf_.empty()) {
-      return;
-    }
-
-    osm::update_locations(node_idx, ctx.way_buf_);
-
-    for (auto i = std::size_t{0}; i != ctx.way_buf_.size(); ++i) {
-      auto& w = ctx.way_buf_[i];
-      auto const& tags = ctx.tag_buf_[i];
-      bool const has_tags = !tags.empty();
-
-      if (has_tags) {
-        ctx.fh_.way(w, tags);
-      }
-
-      auto const a = mp_manager.save_ways(std::move(w), tags);
-      if (has_tags && a && a->valid_) {
-        ctx.fh_.area(*a, tags);
-      }
-    }
-
-    auto const n = ctx.way_buf_.size();
-    ctx.way_buf_.clear();
-    ctx.tag_buf_.clear();
-
-    if ((ways_processed += n) >= total_ways) {
-      auto lock = std::lock_guard{rel_mtx};
-      ways_done = true;
-      rel_cv.notify_all();
-    }
-  };
 
   osm::parallel_reader{pbf}
       .per_thread(make_feature_handler)
@@ -183,11 +138,6 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
       .on_rel([&](pass2_ctx& ctx, std::int64_t const id,
                   osm::member_range auto&& members,
                   osm::tag_range auto&& tags) {
-        batch_process_block_ways(ctx);  // Ways need coordinates for areas.
-        {
-          auto lock = std::unique_lock{rel_mtx};
-          rel_cv.wait(lock, [&] { return ways_done; });
-        }
         auto const a = mp_manager.assemble_area(id, members, tags);
         if (a.valid_) {
           ctx.rel_tags_.clear();
@@ -197,10 +147,31 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
           ctx.fh_.area(a, ctx.rel_tags_);
         }
       })
-      .on_flush(batch_process_block_ways)
+      .on_flush([&](pass2_ctx& ctx) {
+        if (ctx.way_buf_.empty()) {
+          return;
+        }
+
+        osm::update_locations(node_idx, ctx.way_buf_);
+
+        for (auto i = std::size_t{0}; i != ctx.way_buf_.size(); ++i) {
+          auto& w = ctx.way_buf_[i];
+          auto const& tags = ctx.tag_buf_[i];
+          bool const has_tags = !tags.empty();
+
+          if (has_tags) {
+            ctx.fh_.way(w, tags);
+          }
+
+          auto const a = mp_manager.save_ways(std::move(w), tags);
+          if (has_tags && a && a->valid_) {
+            ctx.fh_.area(*a, tags);
+          }
+        }
+      })
       .collect([](pass2_ctx&&) {})
       .progress(reader_progress->update_fn())
-      .run();
+      .run<osm::relations::kAfterWays>();
 
   std::clog << "\npass2 timing = "
             << std::chrono::duration_cast<std::chrono::milliseconds>(
