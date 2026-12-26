@@ -1,6 +1,7 @@
 #include "tiles/osm/load_osm.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <atomic>
 #include <filesystem>
@@ -13,18 +14,14 @@
 #include <variant>
 #include <vector>
 
-#include "boost/fiber/all.hpp"
-
 #include "cista/mmap.h"
 
 #include "osm/decoder.h"
 #include "osm/hnidx/hybrid_node_index.h"
 #include "osm/mp_manager.h"
-#include "osm/parse.h"
 #include "osm/parse_blocks.h"
 #include "osm/raw_reader.h"
 #include "osm/types.h"
-#include "osm/way_handler.h"
 
 #include "tiles/db/feature_inserter_mt.h"
 #include "tiles/db/feature_shard.h"
@@ -36,28 +33,10 @@
 
 namespace tiles {
 
-namespace {
-
-namespace bf = boost::fibers;
-
-struct fiber_state {
-  explicit fiber_state(feature_handler fh) : fh_{std::move(fh)} {}
-
-  feature_handler fh_;
-  std::vector<osm::way> way_buf_;
-  // One entry per buffered way: its tag key/value views (into the block buffer,
-  // valid until the per-block flush).
-  std::vector<std::vector<std::pair<std::string_view, std::string_view>>>
-      tag_buf_;
-  std::vector<std::pair<std::string_view, std::string_view>> rel_tags_;
-};
-
-}  // namespace
-
 void load_osm(tile_db_handle& db_handle, shard_pool& pool,
               std::string const& osm_fname, std::string const& osm_profile,
               std::string const& tmp_dname, size_t flush_threshold) {
-  auto pbf = osm::pbf_file{osm_fname};
+  auto const pbf = osm::pbf_file{osm_fname};
 
   progress_tracker reader_progress;
 
@@ -69,6 +48,10 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
 
   auto layer_names = layer_names_builder{};
   auto metadata = shared_metadata_builder{flush_threshold};
+
+  auto const make_feature_handler = [&] {
+    return feature_handler{osm_profile, pool.acquire(), layer_names, metadata};
+  };
 
   // -------- Pass 1 --------
 
@@ -88,10 +71,7 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
       .in_high(pbf.blocks_.size());
 
   osm::parallel_reader{pbf}
-      .per_thread([&] {
-        return feature_handler{osm_profile, pool.acquire(), layer_names,
-                               metadata};
-      })
+      .per_thread(make_feature_handler)
       .on_node([](pass1_ctx& ctx, std::int64_t const id, geo::latlng const& pos,
                   osm::tag_range auto&& tags) {
         auto const fixed_pos = geo::fixed_latlng::from_latlng(pos);
@@ -126,7 +106,6 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
 
   node_idx_merger.finish();
   mp_manager.index_relation_members();
-  pbf.reader_.reset();
 
   auto const t_pass2_start = std::chrono::steady_clock::now();
   std::clog << "\npass1 timing = "
@@ -136,41 +115,52 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
             << " ms\n";
 
   // -------- Pass 2 --------
+
+  struct pass2_ctx {
+    feature_handler& fh_;
+    std::vector<osm::way> way_buf_{};
+    // One entry per buffered way: its tag key/value views (into the block
+    // buffer, valid until the per-block flush).
+    std::vector<std::vector<std::pair<std::string_view, std::string_view>>>
+        tag_buf_{};
+    std::vector<std::pair<std::string_view, std::string_view>> rel_tags_{};
+  };
+
   reader_progress->update(0);
   reader_progress->status("Load OSM / Pass 2")
       .out_bounds(45.F, 70.F)
-      .in_high(pbf.reader_.rest_.size());
+      .in_high(pbf.blocks_.size());
   auto ways_processed = std::atomic_uint64_t{0U};
   auto ways_done = false;
-  auto rel_mtx = bf::mutex{};
-  auto rel_cv = bf::condition_variable{};
+  auto rel_mtx = std::mutex{};
+  auto rel_cv = std::condition_variable{};
   auto const total_ways = n_ways.load();
 
-  auto batch_process_block_ways = [&](fiber_state& fs) {
-    if (fs.way_buf_.empty()) {
+  auto batch_process_block_ways = [&](pass2_ctx& ctx) {
+    if (ctx.way_buf_.empty()) {
       return;
     }
 
-    osm::update_locations(node_idx, fs.way_buf_);
+    osm::update_locations(node_idx, ctx.way_buf_);
 
-    for (auto i = std::size_t{0}; i != fs.way_buf_.size(); ++i) {
-      auto& w = fs.way_buf_[i];
-      auto const& tags = fs.tag_buf_[i];
+    for (auto i = std::size_t{0}; i != ctx.way_buf_.size(); ++i) {
+      auto& w = ctx.way_buf_[i];
+      auto const& tags = ctx.tag_buf_[i];
       bool const has_tags = !tags.empty();
 
       if (has_tags) {
-        fs.fh_.way(w, tags);
+        ctx.fh_.way(w, tags);
       }
 
       auto const a = mp_manager.save_ways(std::move(w), tags);
       if (has_tags && a && a->valid_) {
-        fs.fh_.area(*a, tags);
+        ctx.fh_.area(*a, tags);
       }
     }
 
-    auto const n = fs.way_buf_.size();
-    fs.way_buf_.clear();
-    fs.tag_buf_.clear();
+    auto const n = ctx.way_buf_.size();
+    ctx.way_buf_.clear();
+    ctx.tag_buf_.clear();
 
     if ((ways_processed += n) >= total_ways) {
       auto lock = std::lock_guard{rel_mtx};
@@ -179,39 +169,38 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
     }
   };
 
-  osm::parse_osm(
-      pbf.reader_,
-      [&] {
-        return fiber_state{feature_handler{osm_profile, pool.acquire(),
-                                           layer_names, metadata}};
-      },
-      osm::skip{},
-      osm::way_handler{
-          [&](fiber_state& fs, osm::way&& w, osm::tag_range auto&& tags) {
-            // Store for batched coordinate lookup.
-            fs.way_buf_.emplace_back(std::move(w));
-            auto& t = fs.tag_buf_.emplace_back();
-            for (auto const& [k, v] : tags) {
-              t.emplace_back(k, v);
-            }
-          }},
-      [&](fiber_state& fs, std::int64_t const id,
-          osm::member_range auto&& members, osm::tag_range auto&& tags) {
-        batch_process_block_ways(fs);  // Ways need coordinates for areas.
+  osm::parallel_reader{pbf}
+      .per_thread(make_feature_handler)
+      .on_way([](pass2_ctx& ctx, std::int64_t const id,
+                 osm::ref_range auto&& refs, osm::tag_range auto&& tags) {
+        // Store for batched coordinate lookup.
+        ctx.way_buf_.emplace_back(id, refs);
+        auto& t = ctx.tag_buf_.emplace_back();
+        for (auto const& [k, v] : tags) {
+          t.emplace_back(k, v);
+        }
+      })
+      .on_rel([&](pass2_ctx& ctx, std::int64_t const id,
+                  osm::member_range auto&& members,
+                  osm::tag_range auto&& tags) {
+        batch_process_block_ways(ctx);  // Ways need coordinates for areas.
         {
           auto lock = std::unique_lock{rel_mtx};
           rel_cv.wait(lock, [&] { return ways_done; });
         }
         auto const a = mp_manager.assemble_area(id, members, tags);
         if (a.valid_) {
-          fs.rel_tags_.clear();
+          ctx.rel_tags_.clear();
           for (auto const& [k, v] : tags) {
-            fs.rel_tags_.emplace_back(k, v);
+            ctx.rel_tags_.emplace_back(k, v);
           }
-          fs.fh_.area(a, fs.rel_tags_);
+          ctx.fh_.area(a, ctx.rel_tags_);
         }
-      },
-      /*on_flush=*/batch_process_block_ways, reader_progress->update_fn());
+      })
+      .on_flush(batch_process_block_ways)
+      .collect([](pass2_ctx&&) {})
+      .progress(reader_progress->update_fn())
+      .run();
 
   std::clog << "\npass2 timing = "
             << std::chrono::duration_cast<std::chrono::milliseconds>(
