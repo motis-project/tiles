@@ -22,16 +22,29 @@ std::string compress_deflate(std::string const& input) {
   return buffer;
 }
 
+struct gzip_stream {
+  gzip_stream() {
+    utl::verify(deflateInit2(&zs_, Z_BEST_COMPRESSION, Z_DEFLATED,
+                             MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY) == Z_OK,
+                "deflateInit2 failed");
+  }
+  gzip_stream(gzip_stream const&) = delete;
+  gzip_stream& operator=(gzip_stream const&) = delete;
+  ~gzip_stream() { deflateEnd(&zs_); }
+
+  z_stream zs_{};
+};
+
 std::string compress_gzip(std::string const& input) {
   /**
   Same as compress2, but with MAX_WBITS + 16 to indicate gzip header and trailer
   */
-  z_stream zs{};
-
-  auto error = deflateInit2(&zs, Z_BEST_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16,
-                            8, Z_DEFAULT_STRATEGY);
-
-  utl::verify(error == Z_OK, "deflateInit2 failed");
+  // Reuse one deflate state per thread (deflateInit2 allocates ~256 KB of
+  // window/hash tables; doing it per tile is pure churn). deflateReset keeps
+  // the allocation and just rewinds the stream.
+  static thread_local gzip_stream s;
+  auto& zs = s.zs_;
+  utl::verify(deflateReset(&zs) == Z_OK, "deflateReset failed");
 
   auto out_size = deflateBound(&zs, input.size());
   std::string buffer(out_size, '\0');
@@ -42,12 +55,9 @@ std::string compress_gzip(std::string const& input) {
   zs.next_out = reinterpret_cast<uint8_t*>(buffer.data());
   zs.avail_out = buffer.size();
 
-  error = deflate(&zs, Z_FINISH);
-  utl::verify(error == Z_STREAM_END, "deflate failed");
+  utl::verify(deflate(&zs, Z_FINISH) == Z_STREAM_END, "deflate failed");
 
   buffer.resize(zs.total_out);
-
-  deflateEnd(&zs);
   return buffer;
 }
 struct regex_matcher::impl {

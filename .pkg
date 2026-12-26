@@ -2,10 +2,6 @@
   url=git@github.com:motis-project/googletest.git
   branch=master
   commit=34a46558609e05865c197f0260ab36daa7cbbb6e
-[clipper]
-  url=git@github.com:motis-project/clipper.git
-  branch=master
-  commit=2abf72015b85f1cfd38706b21d4f28b8c359c7d5
 [Clipper2]
   url=git@github.com:motis-project/Clipper2.git
   branch=main

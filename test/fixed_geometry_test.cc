@@ -71,7 +71,7 @@ TEST(fixed_geometry_test, snap_clip_polygon_winding) {
   // z18: coords / 4 -> first outer flips, two of the holes collapse
   auto input = fixed_polygon{};
   input.resize(2);
-  input[0].outer() = {{7, 0}, {6, 7}, {12, 11}, {11, 14}, {7, 0}};
+  input[0].outer() = {{1, 22}, {7, 15}, {13, 3}, {12, 4}, {1, 22}};
   input[1].outer() = {
       {100, 100}, {100, 200}, {200, 200}, {200, 100}, {100, 100}};
   input[1].inners() = {

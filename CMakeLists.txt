@@ -36,7 +36,7 @@ target_compile_options(tiles PRIVATE ${TILES_WARNINGS})
 target_include_directories(tiles PUBLIC include)
 target_link_libraries(tiles
   boost
-  clipper
+  Clipper2
   fmt
   geo
   lmdb

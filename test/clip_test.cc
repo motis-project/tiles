@@ -98,3 +98,35 @@ TEST(clip, fixed_polygon_island_in_hole) {
   EXPECT_EQ(-3700, boost::geometry::area(out[1].inners()[0]) +
                        boost::geometry::area(out[1].inners()[1]));
 }
+
+TEST(clip, fixed_polygon_island_touches_hole) {
+  // 100x100 square (area 10000) with a 60x60 hole (area 3600). Inside the hole
+  // are four triangle islands (area 150 each), each touching one hole corner,
+  // so every hole vertex is also a vertex of an island.
+  auto const box = fixed_box{{-10, -10}, {110, 110}};
+  auto input = fixed_polygon{};
+  input.resize(5);
+  input[0].outer() = {{0, 0}, {0, 100}, {100, 100}, {100, 0}, {0, 0}};
+  input[0].inners() = {{{20, 20}, {80, 20}, {80, 80}, {20, 80}, {20, 20}}};
+  input[1].outer() = {{20, 20}, {30, 40}, {40, 30}, {20, 20}};
+  input[2].outer() = {{80, 20}, {60, 30}, {70, 40}, {80, 20}};
+  input[3].outer() = {{80, 80}, {70, 60}, {60, 70}, {80, 80}};
+  input[4].outer() = {{20, 80}, {40, 70}, {30, 60}, {20, 80}};
+
+  auto const result = clip(input, box);
+  ASSERT_TRUE(mpark::holds_alternative<fixed_polygon>(result));
+  auto const& out = mpark::get<fixed_polygon>(result);
+
+  // The hole stays with the square: an island touching the hole is smaller
+  // than the hole and lies outside of it, so it can't own it. Attaching the
+  // hole to an island would render the square without its hole (flooding).
+  // The islands come first (sorted by area) and have no holes.
+  ASSERT_EQ(5, out.size());
+  for (auto i = 0U; i < 4U; ++i) {
+    EXPECT_EQ(150, boost::geometry::area(out[i].outer()));
+    EXPECT_TRUE(out[i].inners().empty());
+  }
+  EXPECT_EQ(10000, boost::geometry::area(out[4].outer()));
+  ASSERT_EQ(1, out[4].inners().size());
+  EXPECT_EQ(-3600, boost::geometry::area(out[4].inners()[0]));
+}
