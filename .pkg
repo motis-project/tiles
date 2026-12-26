@@ -77,11 +77,11 @@
 [osm]
   url=git@github.com:motis-project/osm.git
   branch=dev
-  commit=1f36794e16a44ca728719d390b9c51529830bfb9
+  commit=6b6796c07f753e2655ff8b6519bf995e01a6186d
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
-  commit=9f68d847d8f36f0b88c37b63b1976c1588db2f1d
+  commit=9f858a40fe6f36d67253340e912f2f62cff93cdc
 [unordered_dense]
   url=git@github.com:motis-project/unordered_dense.git
   branch=main
