@@ -6,6 +6,7 @@
 #include "geo/tile.h"
 
 #include "utl/erase_if.h"
+#include "utl/progress_tracker.h"
 #include "utl/to_vec.h"
 #include "utl/verify.h"
 
@@ -282,7 +283,7 @@ void repack_features(PackHandle& pack_handle,
                      PackFeatures&& pack_features, Cb&& callback) {
   repack_memory_manager<Buf, PackHandle> mgr{pack_handle, std::move(in_tasks)};
 #ifndef TILES_REPACK_FEATURES_SILENT
-  progress_tracker pack_progress;
+  auto const pack_progress = utl::get_active_progress_tracker();
   pack_progress->status("Repack Features")
       .out_mod(5.F)
       .in_high(mgr.tasks_.size());

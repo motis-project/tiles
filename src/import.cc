@@ -66,6 +66,7 @@ int run_tiles_import(int argc, char const** argv) {
     return 1;
   }
 
+  auto const progress_bars = utl::global_progress_bars{};
   utl::activate_progress_tracker("tiles-import");
 
   if (opt.has_any_task({"features"})) {

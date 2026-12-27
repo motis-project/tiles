@@ -9,6 +9,7 @@
 
 #include "clipper2/clipper.h"
 
+#include "utl/progress_tracker.h"
 #include "utl/to_vec.h"
 
 #include "tiles/db/bq_tree.h"
@@ -64,7 +65,7 @@ struct coastline_stats {
           fmt::streamed(fully_dirtside_));
   }
 
-  progress_tracker progress_;
+  utl::progress_tracker_ptr progress_{utl::get_active_progress_tracker()};
   std::atomic_uint64_t fully_dirtside_, fully_seaside_;
 };
 

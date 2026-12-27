@@ -93,12 +93,13 @@ target_link_libraries(tiles-benchmark boost tiles lmdb geo)
 # --- test exe
 file(GLOB_RECURSE tiles-test-files
   test/*_test.cc
+  test/main.cc
 )
 add_executable(tiles-test EXCLUDE_FROM_ALL ${tiles-test-files})
 set_property(TARGET tiles-test PROPERTY CXX_STANDARD 23)
 target_compile_options(tiles-test PRIVATE ${TILES_WARNINGS})
 target_include_directories(tiles-test PUBLIC include)
-target_link_libraries(tiles-test tiles gtest gtest_main)
+target_link_libraries(tiles-test tiles gtest)
 
 # --- mimalloc
 if (TILES_MIMALLOC)
