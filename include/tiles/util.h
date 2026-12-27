@@ -14,7 +14,6 @@
 #include "fmt/core.h"
 #include "fmt/ostream.h"
 
-#include "utl/progress_tracker.h"
 #include "utl/verify.h"
 
 namespace tiles {
@@ -35,21 +34,6 @@ inline void t_log(fmt::format_string<Args...> fmt_str, Args&&... args) {
 
 std::string compress_deflate(std::string const&);
 std::string compress_gzip(std::string const&);
-
-struct progress_tracker {
-#ifdef TILES_GLOBAL_PROGRESS_TRACKER
-  progress_tracker() : ptr_{utl::get_active_progress_tracker()} {}
-#else
-  progress_tracker()
-      : ptr_{std::make_shared<utl::progress_tracker>([](auto const& t) {
-          t_log("{} : {:>3}%", t.status_, t.out_.load());
-        })} {}
-#endif
-
-  utl::progress_tracker* operator->() const { return ptr_.get(); }
-
-  utl::progress_tracker_ptr ptr_;
-};
 
 struct scoped_timer final {
   explicit scoped_timer(std::string label)

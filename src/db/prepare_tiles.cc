@@ -7,6 +7,8 @@
 
 #include "geo/tile.h"
 
+#include "utl/progress_tracker.h"
+
 #include "tiles/db/pack_file.h"
 #include "tiles/db/tile_database.h"
 #include "tiles/db/tile_index.h"

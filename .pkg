@@ -21,7 +21,7 @@
 [geo]
   url=git@github.com:motis-project/geo.git
   branch=master
-  commit=2271af4c2dfba1067c413ff7a13e862957aaad03
+  commit=c8f445ae5ef43bf638d419c6a96c76320a596226
 [lmdb]
   url=git@github.com:motis-project/lmdb.git
   branch=master
@@ -53,7 +53,7 @@
 [utl]
   url=git@github.com:motis-project/utl.git
   branch=master
-  commit=5ddd9956455b18fc96fd5f8095f7552d5be92c17
+  commit=5a4b48a2ebc07088cd7874cc574648a034945ed3
 [zlib-ng]
   url=git@github.com:motis-project/zlib-ng.git
   branch=develop

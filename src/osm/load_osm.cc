@@ -20,6 +20,8 @@
 #include "osm/raw_reader.h"
 #include "osm/types.h"
 
+#include "utl/progress_tracker.h"
+
 #include "tiles/db/feature_inserter_mt.h"
 #include "tiles/db/feature_shard.h"
 #include "tiles/db/layer_names.h"
@@ -35,7 +37,7 @@ void load_osm(tile_db_handle& db_handle, shard_pool& pool,
               std::string const& tmp_dname, size_t flush_threshold) {
   auto const pbf = osm::pbf_file{osm_fname};
 
-  progress_tracker reader_progress;
+  auto const reader_progress = utl::get_active_progress_tracker();
 
   // Hybrid (delta-compressed) node index in two unnamed (O_TMPFILE) files.
   auto node_idx = osm::hybrid_node_idx{tmp_dname};
